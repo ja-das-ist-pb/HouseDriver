@@ -24,13 +24,14 @@ public class LoginPanel extends JPanel {
     private static final int FIELD_HEIGHT = Theme.CONTROL_HEIGHT;
 
 
-    private final Runnable onLoginSuccess;
+    //登入成功後要執行的動作（由 MainFrame 傳入：保存登入資訊並切換到主畫面）
+    private final java.util.function.Consumer<LoginResponse> onLoginSuccess;
 
     public LoginPanel(Runnable onRegisterClick) {
-        this(onRegisterClick, () -> { });
+        this(onRegisterClick, result -> { });
     }
 
-    public LoginPanel(Runnable onRegisterClick, Runnable onLoginSuccess) {
+    public LoginPanel(Runnable onRegisterClick, java.util.function.Consumer<LoginResponse> onLoginSuccess) {
         this.onLoginSuccess = onLoginSuccess;
         setBackground(Theme.PAGE_BG);
         setLayout(new GridBagLayout());
@@ -165,13 +166,29 @@ public class LoginPanel extends JPanel {
             JOptionPane.showMessageDialog(this, "Please enter your  password");
             return;
         }
+        //API 文件附錄 A.1：username 1~64 字元、password 1~128 字元（超過會回傳 422）
+        //後端會去除帳號前後空白；登入時帳號大小寫敏感，因此保留使用者輸入的大小寫
+        String accountText = APIclient.stripLikeBackend(username);
+        if (accountText.isEmpty()) {//只輸入全形空白等情況
+            JOptionPane.showMessageDialog(this, "Please enter your account");
+            return;
+        }
+        if (accountText.codePointCount(0, accountText.length()) > 64) {
+            JOptionPane.showMessageDialog(this, "Account must be 64 characters or fewer.");
+            return;
+        }
+        if (APIclient.characterCount(password) > 128) {
+            JOptionPane.showMessageDialog(this, "Password must be 128 characters or fewer.");
+            return;
+        }
         String passwordText = new String(password);
 
 
-        String jsonBody = "{"
-                + "\"username\":\"" + username + "\","
-                + "\"password\":\"" + passwordText + "\""
-                + "}";
+        //用 Gson 產生 JSON，帳號或密碼含有引號、反斜線時也不會破壞格式
+        com.google.gson.JsonObject requestBody = new com.google.gson.JsonObject();
+        requestBody.addProperty("username", accountText);
+        requestBody.addProperty("password", passwordText);
+        String jsonBody = requestBody.toString();
         loginButton.setEnabled(false);
 
         SwingWorker<HttpResponse<String>, Void> worker =
@@ -180,6 +197,8 @@ public class LoginPanel extends JPanel {
                     @Override
                     protected HttpResponse<String> doInBackground() throws Exception {
 
+                        //先以 GET /apitest 確認後端正常運作
+                        apiClient.checkBackend(APIclient.APITEST_ENDPOINT);
                         return apiClient.login(LOGIN_ENDPOINT, jsonBody);
                     }
 
@@ -195,7 +214,9 @@ public class LoginPanel extends JPanel {
                             String responseBody = response.body();
 
                             System.out.println("HTTP Status: " + httpStatus);
-                            System.out.println("Response Body: " + responseBody);
+                            //Access Token 屬於登入憑證，印到主控台前先遮蔽
+                            System.out.println("Response Body: " + responseBody.replaceAll(
+                                    "(\"access_token\"\\s*:\\s*\")[^\"]*\"", "$1***\""));
 
 
                             if (httpStatus < 200 || httpStatus >= 300) {
@@ -224,12 +245,22 @@ public class LoginPanel extends JPanel {
 
                             if (status) {
 
+                                //登入成功必須取得 Access Token，之後登出要用
+                                String token = result.getAccessToken();
+                                if (token == null || token.isBlank()) {
+                                    JOptionPane.showMessageDialog(
+                                            LoginPanel.this,
+                                            "Login failed: the server did not return an access token."
+                                    );
+                                    return;
+                                }
+
                                 JOptionPane.showMessageDialog(
                                         LoginPanel.this,
                                         information
                                 );
 
-                                onLoginSuccess.run();
+                                onLoginSuccess.accept(result);
 
                             } else {
 
@@ -254,7 +285,9 @@ public class LoginPanel extends JPanel {
 
                             JOptionPane.showMessageDialog(
                                     LoginPanel.this,
-                                    "Network error"
+                                    e.getCause() instanceof APIclient.BackendUnavailableException
+                                            ? "Cannot connect to the HouseDriver server. Please make sure the backend is running."
+                                            : "Network error"
                             );
 
                         } finally {

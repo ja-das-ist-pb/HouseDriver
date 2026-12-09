@@ -65,7 +65,7 @@ public class SignupPanel extends  JPanel {
         card.add(usernameblock);
         card.add(Box.createVerticalStrut(6));
 
-        card.add(createHint("4-20 letters and numbers, at least one of each."));
+        card.add(createHint("Start with a letter or number; use letters, numbers, _ or -."));
         card.add(Box.createVerticalStrut(20));
 
         JLabel PasswordLabel = new JLabel("Password");
@@ -111,7 +111,7 @@ public class SignupPanel extends  JPanel {
         });
         card.add(passwordpanel);
         card.add(Box.createVerticalStrut(6));
-        card.add(createHint("8-64 letters and numbers, at least one of each."));
+        card.add(createHint("Up to 128 characters."));
         card.add(Box.createVerticalStrut(20));
 
         JLabel ConfirmLabel = new JLabel("Confirm Password");
@@ -220,19 +220,26 @@ public class SignupPanel extends  JPanel {
             return;
         }
 
-        if (!username.matches("(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{4,20}")) {
+        //依 HouseDriver API 文件：
+        //帳號需以英文字母或數字開頭，只能包含英文字母、數字、_、-，長度 1~64（附錄 A.1）
+        //後端會先去除帳號前後空白再檢查，因此這裡也先 trim
+        String accountText = APIclient.stripLikeBackend(username);
+        if (!accountText.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")) {
             JOptionPane.showMessageDialog(
                     this,
-                    "Account must contain 4-20 letters and numbers."
+                    "<html>Account must start with a letter or number,<br>"
+                            + "contain only letters, numbers, _ or -,<br>"
+                            + "and be 64 characters or fewer.</html>"
             );
             return;
         }
 
+        //密碼長度 1~128，不限字元（附錄 A.1）
         String passwordText = new String(password);
-        if (!passwordText.matches("(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{8,64}")) {
+        if (APIclient.characterCount(password) > 128) {
             JOptionPane.showMessageDialog(
                     this,
-                    "Password must contain 8-64 letters and numbers."
+                    "Password must be 128 characters or fewer."
             );
             return;
         }
@@ -240,10 +247,11 @@ public class SignupPanel extends  JPanel {
 
 
 
-        String jsonBody = "{"
-                + "\"username\":\"" + username + "\","
-                + "\"password\":\"" + passwordText + "\""
-                + "}";
+        //用 Gson 產生 JSON，密碼含有引號、反斜線等字元時也不會破壞格式
+        com.google.gson.JsonObject requestBody = new com.google.gson.JsonObject();
+        requestBody.addProperty("username", accountText);
+        requestBody.addProperty("password", passwordText);
+        String jsonBody = requestBody.toString();
         createButton.setEnabled(false);
 
         SwingWorker<HttpResponse<String>, Void> worker =
@@ -252,6 +260,8 @@ public class SignupPanel extends  JPanel {
                     @Override
                     protected HttpResponse<String> doInBackground() throws Exception {
 
+                        //先以 GET /apitest 確認後端正常運作
+                        apiClient.checkBackend(APIclient.APITEST_ENDPOINT);
                         // 在背景執行緒發送 API
                         return apiClient.signup(SIGNUP_ENDPOINT, jsonBody);
                     }
@@ -325,7 +335,9 @@ public class SignupPanel extends  JPanel {
 
                             JOptionPane.showMessageDialog(
                                     SignupPanel.this,
-                                    "Network error"
+                                    e.getCause() instanceof APIclient.BackendUnavailableException
+                                            ? "Cannot connect to the HouseDriver server. Please make sure the backend is running."
+                                            : "Network error"
                             );
 
                         } finally {

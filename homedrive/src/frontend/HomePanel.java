@@ -30,6 +30,9 @@ public class HomePanel extends JPanel {
 
     private final Runnable onSignOut;
 
+    //目前登入的使用者（頭像資訊面板使用）；單獨預覽主畫面時為 null
+    private final UserSession session;
+
 
 
     public HomePanel() {
@@ -37,8 +40,13 @@ public class HomePanel extends JPanel {
     }
 
     public HomePanel(Runnable onSignOut) {
+        this(onSignOut, null);
+    }
+
+    public HomePanel(Runnable onSignOut, UserSession session) {
 
         this.onSignOut = onSignOut;
+        this.session = session;
 
 
         java.net.URL backgroundURL =
@@ -146,6 +154,8 @@ public class HomePanel extends JPanel {
                 loadHiDpiIcon("person.png", 34, 34)
         );
         person.setToolTipText("Account");
+        // 點擊頭像：在下方展開使用者資訊面板
+        AccountPopover.attach(person, session);
 
         // 搜尋框
         JPanel searchBox = createSearchBox();
