@@ -12,8 +12,8 @@ Base URL: `http://localhost:8080`
 
 | Method | Path | Request JSON |
 |---|---|---|
-| POST | `/api/signup` | `{"username":"demo","password":"123456"}` |
-| POST | `/api/login` | `{"username":"demo","password":"123456"}` |
+| POST | `/user/register` | `{"username":"demo","password":"123456"}` |
+| POST | `/user/login` | `{"username":"demo","password":"123456"}` |
 | GET | `/health` | No body |
 
 Signup and Login return the agreed top-level response shape:
@@ -56,8 +56,8 @@ If `py` is not recognized, try `python --version` and `python mock_backend.py`. 
 Use these temporary endpoints in the frontend:
 
 ```java
-private static final String SIGNUP_ENDPOINT = "http://localhost:8080/api/signup";
-private static final String LOGIN_ENDPOINT  = "http://localhost:8080/api/login";
+private static final String SIGNUP_ENDPOINT = "http://localhost:8080/user/register";
+private static final String LOGIN_ENDPOINT  = "http://localhost:8080/user/login";
 ```
 
 The JSON body for this mock must contain `username` and `password`. Do **not** send `confirmblock` / confirm password; that is frontend-only validation.

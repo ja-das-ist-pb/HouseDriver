@@ -9,7 +9,7 @@ import com.google.gson.Gson;
 import java.util.concurrent.ExecutionException;
 public class LoginPanel extends JPanel {
     private static final String LOGIN_ENDPOINT =
-            "http://127.0.0.1:8080/api/login";
+            "http://127.0.0.1:8000/user/login";
     private final APIclient apiClient = new APIclient();
     private JTextField usernameblock = new JTextField();
     private JPasswordField passblock = new JPasswordField();

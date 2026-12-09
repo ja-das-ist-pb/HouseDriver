@@ -22,7 +22,7 @@ public class SignupPanel extends  JPanel {
     private final Gson gson = new Gson();
 
     private static final String SIGNUP_ENDPOINT =
-            "http://127.0.0.1:8080/api/signup";
+            "http://127.0.0.1:8000/user/register";
 
 
     private static final int FIELD_WIDTH = 320;

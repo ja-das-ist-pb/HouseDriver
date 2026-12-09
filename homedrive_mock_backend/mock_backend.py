@@ -96,7 +96,7 @@ class MockAPIHandler(BaseHTTPRequestHandler):
         self.send_json(404, api_result(False, "Endpoint not found"))
 
     def do_POST(self) -> None:
-        if self.path not in ("/api/signup", "/api/login"):
+        if self.path not in ("/user/register", "/user/login"):
             self.send_json(404, api_result(False, "Endpoint not found"))
             return
 
@@ -118,7 +118,7 @@ class MockAPIHandler(BaseHTTPRequestHandler):
             self.send_json(200, api_result(False, "Username and password are required"))
             return
 
-        if self.path == "/api/signup":
+        if self.path == "/user/register":
             self.handle_signup(username, password)
         else:
             self.handle_login(username, password)
@@ -210,8 +210,8 @@ def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), MockAPIHandler)
     print("HomeDrive mock backend is running.")
     print(f"Health check: http://{HOST}:{PORT}/health")
-    print(f"Signup API:   http://{HOST}:{PORT}/api/signup")
-    print(f"Login API:    http://{HOST}:{PORT}/api/login")
+    print(f"Signup API:   http://{HOST}:{PORT}/user/register")
+    print(f"Login API:    http://{HOST}:{PORT}/user/login")
     print(f"SQLite DB:    {DB_PATH}")
     print("Press Ctrl+C to stop the server.")
     try:
