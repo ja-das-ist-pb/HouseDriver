@@ -42,3 +42,7 @@ def verify_password(password: str, encoded_hash: str) -> bool:
         "sha256", password.encode("utf-8"), salt, iterations
     )
     return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def hash_access_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
