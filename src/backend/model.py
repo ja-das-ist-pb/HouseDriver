@@ -77,6 +77,22 @@ class RenameRequest(BaseModel):
     )
 
 
+class MoveRequest(BaseModel):
+    item_id: str = Field(
+        min_length=1,
+        description="ID of the file or folder to move.",
+    )
+    destination: Optional[str] = Field(
+        default=None,
+        max_length=1024,
+        description="Destination folder path, such as mycloud/Photos.",
+    )
+    destination_id: Optional[str] = Field(
+        default=None,
+        description="Destination folder ID; use this for duplicate shared names.",
+    )
+
+
 class UserSummary(BaseModel):
     id: str
     username: str
@@ -105,6 +121,17 @@ class FileListResponse(BaseModel):
     folder: Optional[str] = None
     folder_id: Optional[str] = None
     items: list[FileItemResponse]
+
+
+class FileSearchItemResponse(BaseModel):
+    item: FileItemResponse
+    path: str
+    parent_id: Optional[str] = None
+
+
+class FileSearchResponse(BaseModel):
+    query: str
+    items: list[FileSearchItemResponse]
 
 
 class FileMutationResponse(BaseModel):

@@ -17,6 +17,13 @@ The API provides:
 |---|---|---|
 | POST | `/user/register` | `{"username":"demo","password":"password123"}` |
 | POST | `/user/login` | `{"username":"demo","password":"password123"}` |
+| PUT | `/files/move` | `{"item_id":"...","destination":"mycloud/Photos"}` |
+| GET | `/files/search?query=report` | Recursively search visible file and folder names |
 
-Both endpoints return `status`, `information`, and `user` fields. Passwords are
-stored as salted PBKDF2 hashes and are never included in the response.
+The authentication endpoints return `status`, `information`, and `user` fields.
+Passwords are stored as salted PBKDF2 hashes and are never included in the response.
+
+The move endpoint accepts either a destination folder path or `destination_id`
+(for shared folders with duplicate names), and only moves owned items within
+`mycloud`. Search is case-insensitive and returns the matching item and its
+location without including inaccessible files.

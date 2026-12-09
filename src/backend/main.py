@@ -22,6 +22,8 @@ if __package__:
         Credentials,
         FileListResponse,
         FileMutationResponse,
+        FileSearchResponse,
+        MoveRequest,
         PermissionRequest,
         RenameRequest,
         StatusResponse,
@@ -37,6 +39,8 @@ else:
         Credentials,
         FileListResponse,
         FileMutationResponse,
+        FileSearchResponse,
+        MoveRequest,
         PermissionRequest,
         RenameRequest,
         StatusResponse,
@@ -348,6 +352,58 @@ def list_files(
         "folder_id": folder_id,
         "items": [public_node(child, user.id) for child in children],
     }
+
+
+@app.get(
+    "/files/search",
+    response_model=FileSearchResponse,
+    description=(
+        "Search file and folder names recursively across the caller's visible "
+        "mycloud, garbage, and shared items. Matching is case-insensitive."
+    ),
+)
+def search_files(
+    query: str,
+    user: User = Depends(authenticated_user),
+):
+    query = query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Search query is required")
+
+    roots: list[tuple[sqlite3.Row, str]] = []
+    for root_name in ("mycloud", "garbage"):
+        root = crud.get_root_node(user.id, root_name)
+        if root is not None:
+            roots.append((root, root_name))
+    for shared_root in crud.list_direct_shares(user.id):
+        roots.append((shared_root, f"sharewithme/{shared_root['name']}"))
+
+    matches = []
+    pending = [(node, path) for node, path in roots]
+    while pending:
+        node, path = pending.pop()
+        if query.casefold() in node["name"].casefold():
+            parent_id = node["parentId"]
+            if (
+                parent_id is not None
+                and crud.get_effective_permission(parent_id, user.id) is None
+            ):
+                parent_id = None
+            matches.append(
+                {
+                    "item": public_node(node, user.id),
+                    "path": path,
+                    "parent_id": parent_id,
+                }
+            )
+        if node["isDirectory"]:
+            for child in crud.list_children(node["ownerId"], node["id"]):
+                if crud.get_effective_permission(child["id"], user.id) is None:
+                    continue
+                pending.append((child, f"{path}/{child['name']}"))
+
+    matches.sort(key=lambda result: result["path"].casefold())
+    return {"query": query, "items": matches}
 
 
 @app.post(
@@ -763,6 +819,94 @@ def rename_file_or_folder(
 
     renamed_node = crud.get_node(node["id"])
     return {"status": True, "item": public_node(renamed_node, user.id)}
+
+
+@app.put(
+    "/files/move",
+    response_model=FileMutationResponse,
+    description=(
+        "Move an owned item within mycloud. Pass destination or destination_id "
+        "to identify the destination folder; folder contents keep their structure."
+    ),
+)
+def move_file_or_folder(
+    request: MoveRequest,
+    user: User = Depends(authenticated_user),
+):
+    if request.destination is None and request.destination_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="destination or destination_id is required",
+        )
+    node = crud.get_node(request.item_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="File or folder not found")
+    if node["parentId"] is None:
+        raise HTTPException(status_code=400, detail="Storage root folders cannot be moved")
+    if node["ownerId"] != user.id:
+        raise HTTPException(status_code=403, detail="Only the owner can move an item")
+    if node["storagePath"].split("/")[1:2] != ["mycloud"]:
+        raise HTTPException(status_code=403, detail="Only items inside mycloud can be moved")
+
+    destination, _ = resolve_folder_reference(
+        user, request.destination, request.destination_id
+    )
+    if destination["ownerId"] != user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Destination folder must belong to the item owner",
+        )
+    if destination["storagePath"].split("/")[1:2] != ["mycloud"]:
+        raise HTTPException(status_code=403, detail="Destination must be inside mycloud")
+    subtree = crud.get_subtree(node["id"])
+    subtree_ids = {child["id"] for child in subtree}
+    if destination["id"] in subtree_ids:
+        raise HTTPException(
+            status_code=400, detail="Cannot move a folder into itself or its contents"
+        )
+    if node["parentId"] == destination["id"]:
+        return {
+            "status": True,
+            "item": public_node(node, user.id),
+            "information": "Item is already in the destination folder",
+        }
+
+    source_path = storage.storage_path(node["storagePath"])
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Stored file or folder not found")
+    destination_path = storage.storage_path(destination["storagePath"])
+    target_path = destination_path / node["name"]
+    if (
+        crud.get_child(user.id, destination["id"], node["name"]) is not None
+        or target_path.exists()
+    ):
+        raise HTTPException(status_code=409, detail="A file or folder already exists")
+
+    storage_paths = {}
+    for child in subtree:
+        old_path = storage.storage_path(child["storagePath"])
+        relative_path = old_path.relative_to(source_path)
+        new_path = target_path / relative_path
+        storage_paths[child["id"]] = new_path.relative_to(
+            crud.STORAGE_ROOT.resolve()
+        ).as_posix()
+
+    os.replace(source_path, target_path)
+    try:
+        crud.move_file_node(node["id"], destination["id"], storage_paths)
+    except sqlite3.IntegrityError as error:
+        os.replace(target_path, source_path)
+        raise HTTPException(
+            status_code=409, detail="A file or folder already exists"
+        ) from error
+    except sqlite3.Error:
+        os.replace(target_path, source_path)
+        raise
+
+    return {
+        "status": True,
+        "item": public_node(crud.get_node(node["id"]), user.id),
+    }
 
 
 @app.put(

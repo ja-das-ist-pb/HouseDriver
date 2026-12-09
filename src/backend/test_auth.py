@@ -21,10 +21,12 @@ from src.backend.main import (
     list_files,
     lifespan,
     login,
+    move_file_or_folder,
     move_file_to_garbage,
     register,
     rename_file_or_folder,
     replace_file_content,
+    search_files,
     set_file_permission,
     upload_file,
     upload_folder,
@@ -32,6 +34,7 @@ from src.backend.main import (
 from src.backend.model import (
     CreateFolderRequest,
     Credentials,
+    MoveRequest,
     PermissionRequest,
     RenameRequest,
     User,
@@ -515,6 +518,123 @@ class BackendFileAPITest(unittest.TestCase):
             list_files("mycloud/Before", owner)
         self.assertEqual(error.exception.status_code, 404)
 
+    def test_move_folder_updates_nested_storage_paths(self):
+        owner = self.create_user("owner")
+        create_folder(
+            CreateFolderRequest(parent="mycloud", name="Before"), owner
+        )
+        create_folder(
+            CreateFolderRequest(parent="mycloud", name="Destination"), owner
+        )
+        uploaded = asyncio.run(
+            upload_file(
+                self.request_with_body(b"nested"),
+                folder="mycloud/Before",
+                filename="inside.txt",
+                user=owner,
+            )
+        )
+        source = crud.get_child(
+            owner.id,
+            crud.get_root_node(owner.id, "mycloud")["id"],
+            "Before",
+        )
+        destination = crud.get_child(
+            owner.id,
+            crud.get_root_node(owner.id, "mycloud")["id"],
+            "Destination",
+        )
+
+        result = move_file_or_folder(
+            MoveRequest(item_id=source["id"], destination_id=destination["id"]),
+            owner,
+        )
+
+        self.assertEqual(result["item"]["id"], source["id"])
+        self.assertEqual(
+            [item["name"] for item in list_files(
+                "mycloud/Destination/Before", owner
+            )["items"]],
+            ["inside.txt"],
+        )
+        nested_node = crud.get_node(uploaded["item"]["id"])
+        self.assertTrue(
+            nested_node["storagePath"].endswith(
+                "mycloud/Destination/Before/inside.txt"
+            )
+        )
+        self.assertEqual(
+            (crud.STORAGE_ROOT / nested_node["storagePath"]).read_bytes(), b"nested"
+        )
+
+    def test_move_rejects_moving_folder_into_itself(self):
+        owner = self.create_user("owner")
+        create_folder(CreateFolderRequest(parent="mycloud", name="Parent"), owner)
+        create_folder(
+            CreateFolderRequest(parent="mycloud/Parent", name="Child"), owner
+        )
+        parent = crud.get_child(
+            owner.id,
+            crud.get_root_node(owner.id, "mycloud")["id"],
+            "Parent",
+        )
+        child = crud.get_child(owner.id, parent["id"], "Child")
+
+        with self.assertRaises(HTTPException) as error:
+            move_file_or_folder(
+                MoveRequest(item_id=parent["id"], destination_id=child["id"]),
+                owner,
+            )
+
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(
+            crud.get_node(parent["id"])["storagePath"],
+            "owner/mycloud/Parent",
+        )
+
+    def test_search_returns_only_visible_recursive_matches(self):
+        owner = self.create_user("owner")
+        recipient = self.create_user("recipient")
+        create_folder(
+            CreateFolderRequest(parent="mycloud", name="SharedFolder"), owner
+        )
+        asyncio.run(
+            upload_file(
+                self.request_with_body(b"visible"),
+                folder="mycloud/SharedFolder",
+                filename="target.txt",
+                user=owner,
+            )
+        )
+        asyncio.run(
+            upload_file(
+                self.request_with_body(b"private"),
+                folder="mycloud",
+                filename="target-private.txt",
+                user=owner,
+            )
+        )
+        set_file_permission(
+            PermissionRequest(
+                path="mycloud/SharedFolder",
+                username=recipient.username,
+                permission="read",
+            ),
+            owner,
+        )
+        shared_folder = crud.get_child(
+            owner.id,
+            crud.get_root_node(owner.id, "mycloud")["id"],
+            "SharedFolder",
+        )
+
+        results = search_files("TARGET", recipient)["items"]
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["path"], "sharewithme/SharedFolder/target.txt")
+        self.assertEqual(results[0]["item"]["name"], "target.txt")
+        self.assertEqual(results[0]["parent_id"], shared_folder["id"])
+
     def test_rename_requires_edit_permission_and_rejects_conflicts(self):
         owner = self.create_user("owner")
         recipient = self.create_user("recipient")
@@ -673,6 +793,8 @@ class BackendFileAPITest(unittest.TestCase):
         self.assertIn(("/files/content", "GET"), endpoints)
         self.assertIn(("/files/content", "PUT"), endpoints)
         self.assertIn(("/files/name", "PUT"), endpoints)
+        self.assertIn(("/files/move", "PUT"), endpoints)
+        self.assertIn(("/files/search", "GET"), endpoints)
         self.assertIn(("/files/permissions", "PUT"), endpoints)
         self.assertIn(("/files", "DELETE"), endpoints)
 
@@ -745,6 +867,40 @@ class BackendFileAPITest(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(content, b"uploaded over HTTP")
+
+        status, folder = asyncio.run(
+            self.call_app(
+                "POST",
+                "/files/folders",
+                json.dumps(
+                    {"parent": "mycloud", "name": "Archive"}
+                ).encode("utf-8"),
+                token=token,
+                content_type="application/json",
+            )
+        )
+        self.assertEqual(status, 200)
+        status, moved = asyncio.run(
+            self.call_app(
+                "PUT",
+                "/files/move",
+                json.dumps(
+                    {
+                        "item_id": uploaded["item"]["id"],
+                        "destination_id": folder["item"]["id"],
+                    }
+                ).encode("utf-8"),
+                token=token,
+                content_type="application/json",
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(moved["item"]["id"], uploaded["item"]["id"])
+        status, search = asyncio.run(
+            self.call_app("GET", "/files/search?query=renamed", token=token)
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(search["items"][0]["path"], "mycloud/Archive/renamed.txt")
 
 
 if __name__ == "__main__":

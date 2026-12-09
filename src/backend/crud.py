@@ -510,6 +510,52 @@ def rename_file_node(
         connection.close()
 
 
+def move_file_node(
+    node_id: str,
+    destination_id: str,
+    storage_paths: dict[str, str],
+) -> None:
+    connection = connect()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        node = connection.execute(
+            "SELECT ownerId, name FROM file_nodes WHERE id = ?", (node_id,)
+        ).fetchone()
+        destination = connection.execute(
+            "SELECT ownerId FROM file_nodes WHERE id = ?", (destination_id,)
+        ).fetchone()
+        if node is None or destination is None:
+            raise sqlite3.IntegrityError("File or folder no longer exists")
+        if node["ownerId"] != destination["ownerId"]:
+            raise sqlite3.IntegrityError(
+                "Cannot move an item to another owner's folder"
+            )
+        duplicate = connection.execute(
+            """
+            SELECT 1 FROM file_nodes
+            WHERE ownerId = ? AND parentId = ? AND name = ? COLLATE NOCASE
+                AND id != ?
+            """,
+            (node["ownerId"], destination_id, node["name"], node_id),
+        ).fetchone()
+        if duplicate is not None:
+            raise sqlite3.IntegrityError("A file or folder already exists")
+        connection.execute(
+            "UPDATE file_nodes SET parentId = ? WHERE id = ?",
+            (destination_id, node_id),
+        )
+        connection.executemany(
+            "UPDATE file_nodes SET storagePath = ? WHERE id = ?",
+            [(path, child_id) for child_id, path in storage_paths.items()],
+        )
+        connection.commit()
+    except sqlite3.Error:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def set_share(
     node_id: str, user_id: str, permission: Optional[str]
 ) -> None:
