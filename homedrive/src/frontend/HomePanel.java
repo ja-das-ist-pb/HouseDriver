@@ -30,6 +30,10 @@ public class HomePanel extends JPanel {
 
     private final Runnable onSignOut;
 
+    // 檔案管理（郭惠雯）：My Cloud 與 Garbage 兩頁的內容
+    private FileBrowserPanel myCloudPanel;
+    private FileBrowserPanel garbagePanel;
+
     //目前登入的使用者（頭像資訊面板使用）；單獨預覽主畫面時為 null
     private final UserSession session;
 
@@ -91,8 +95,9 @@ public class HomePanel extends JPanel {
                 "RECENT"
         );
 
+        myCloudPanel = new FileBrowserPanel("mycloud", false, session);
         ContentPanel.add(
-                createContent("My Cloud"),
+                createContent("My Cloud", myCloudPanel),
                 "MY_CLOUD"
         );
 
@@ -101,8 +106,9 @@ public class HomePanel extends JPanel {
                 "SHARED"
         );
 
+        garbagePanel = new FileBrowserPanel("garbage", true, session);
         ContentPanel.add(
-                createContent("Garbage Content"),
+                createContent("Garbage Content", garbagePanel),
                 "GARBAGE"
         );
 
@@ -204,17 +210,19 @@ public class HomePanel extends JPanel {
 
 
 
-        myCloudButton.addActionListener(e ->
-                ContentLayout.show(ContentPanel, "MY_CLOUD")
-        );
+        myCloudButton.addActionListener(e -> {
+            ContentLayout.show(ContentPanel, "MY_CLOUD");
+            myCloudPanel.refresh();
+        });
 
         sharedButton.addActionListener(e ->
                 ContentLayout.show(ContentPanel, "SHARED")
         );
 
-        garbageButton.addActionListener(e ->
-                ContentLayout.show(ContentPanel, "GARBAGE")
-        );
+        garbageButton.addActionListener(e -> {
+            ContentLayout.show(ContentPanel, "GARBAGE");
+            garbagePanel.refresh();
+        });
 
 
         signOutButton.addActionListener(e -> {
@@ -239,6 +247,17 @@ public class HomePanel extends JPanel {
             });
         }
 
+
+        // 搜尋：切到 My Cloud 並顯示搜尋結果（郭惠雯）
+        Runnable doSearch = () -> {
+            ContentLayout.show(ContentPanel, "MY_CLOUD");
+            for (JButton other : navButtons) {
+                Theme.setNavActive(other, other == myCloudButton);
+            }
+            myCloudPanel.search(searchField.getText());
+        };
+        searchButton.addActionListener(e -> doSearch.run());
+        searchField.addActionListener(e -> doSearch.run());
 
         return header;
     }
@@ -298,6 +317,18 @@ public class HomePanel extends JPanel {
 
         Theme.styleAccent(newButton);
         newButton.setToolTipText("Create new");
+
+        newButton.addActionListener(e -> {
+            JPopupMenu menu = new JPopupMenu();
+            JMenuItem newFolder = new JMenuItem("New folder");
+            newFolder.addActionListener(ev -> {
+                ContentLayout.show(ContentPanel, "MY_CLOUD");
+                myCloudPanel.promptNewFolder();
+            });
+            menu.add(newFolder);
+            // TODO（葉又綾）：Upload file / Upload folder 的選項加在這裡
+            menu.show(newButton, 0, newButton.getHeight());
+        });
 
         panel.add(newButton, BorderLayout.CENTER);
 
@@ -478,22 +509,24 @@ public class HomePanel extends JPanel {
 
 
 
-    private JPanel createContent(String title) {//傳進來的四個動態葉面，個別在建立卡片
+    // 沒有內容的頁面（例如 Recent Access）用這個，維持原本的樣子
+    private JPanel createContent(String title) {
+        return createContent(title, null);
+    }
 
-        JPanel panel = new JPanel(new BorderLayout()) {
+    // body：要放進灰色卡片裡的內容（例如檔案清單）；沒有內容就傳 null
+    private JPanel createContent(String title, JComponent body) {//傳進來的四個動態葉面，個別在建立卡片
 
-            @Override
-            protected void paintComponent(Graphics g) {
+        JPanel panel = new JPanel(null) {
 
-                super.paintComponent(g);
-
+            // 灰色卡片在這個面板裡的位置（畫背景與放置內容共用同一個計算）
+            private Rectangle cardBounds() {
                 int imageWidth = contentBackground.getWidth(this);
                 int imageHeight = contentBackground.getHeight(this);
 
                 if (imageWidth <= 0 || imageHeight <= 0) {
-                    return;
+                    return null;
                 }
-
 
                 double scale = Math.min(
                         (getWidth() * 0.9) / imageWidth,
@@ -503,23 +536,47 @@ public class HomePanel extends JPanel {
                 int drawWidth = (int) (imageWidth * scale);
                 int drawHeight = (int) (imageHeight * scale);
 
-                int x = (getWidth() - drawWidth) / 2;
+                return new Rectangle((getWidth() - drawWidth) / 2, 20, drawWidth, drawHeight);
+            }
 
+            @Override
+            public void doLayout() {
+                if (body == null) {
+                    return;
+                }
+                Rectangle card = cardBounds();
+                if (card == null) {
+                    return;
+                }
+                // 內容放在標題下方、卡片範圍內
+                body.setBounds(
+                        card.x + 24,
+                        card.y + 72,
+                        Math.max(0, card.width - 48),
+                        Math.max(0, card.height - 96)
+                );
+            }
 
-                int y = 20;
+            @Override
+            protected void paintComponent(Graphics g) {
 
+                super.paintComponent(g);
+
+                Rectangle card = cardBounds();
+                if (card == null) {
+                    return;
+                }
 
                 Graphics2D g2 = (Graphics2D) g.create();
 
                 g2.drawImage(
                         contentBackground,
-                        x,
-                        y,
-                        drawWidth,
-                        drawHeight,
+                        card.x,
+                        card.y,
+                        card.width,
+                        card.height,
                         this
                 );
-
 
                 g2.setColor(new Color(51, 65, 85));
                 g2.setFont(new Font("SansSerif", Font.BOLD, 25));
@@ -528,8 +585,8 @@ public class HomePanel extends JPanel {
 
                 g2.drawString(
                         title,
-                        x + 32,
-                        y + 24 + metrics.getAscent()
+                        card.x + 32,
+                        card.y + 24 + metrics.getAscent()
                 );
 
                 g2.dispose();
@@ -537,6 +594,10 @@ public class HomePanel extends JPanel {
         };
 
         panel.setOpaque(false);
+
+        if (body != null) {
+            panel.add(body);
+        }
 
         return panel;
     }
