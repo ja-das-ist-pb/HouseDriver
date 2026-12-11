@@ -20,6 +20,7 @@ if __package__:
         AuthResponse,
         CreateFolderRequest,
         Credentials,
+        FileItemRequest,
         FileListResponse,
         FileMutationResponse,
         FileSearchResponse,
@@ -37,6 +38,7 @@ else:
         AuthResponse,
         CreateFolderRequest,
         Credentials,
+        FileItemRequest,
         FileListResponse,
         FileMutationResponse,
         FileSearchResponse,
@@ -1009,4 +1011,160 @@ def move_file_to_garbage(
         "status": True,
         "information": "Item moved to garbage",
         "name": target_name,
+    }
+
+
+@app.post(
+    "/files/restore",
+    response_model=FileMutationResponse,
+    description=(
+        "Restore an item from garbage to its original folder. Only the owner can "
+        "restore top-level trashed items; the original folder must still exist."
+    ),
+)
+def restore_file_from_garbage(
+    request: FileItemRequest,
+    user: User = Depends(authenticated_user),
+):
+    node = crud.get_node(request.item_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="File or folder not found")
+    if node["ownerId"] != user.id:
+        raise HTTPException(
+            status_code=403, detail="Only the owner can restore an item"
+        )
+
+    garbage = crud.get_root_node(user.id, "garbage")
+    if garbage is None:
+        raise HTTPException(status_code=500, detail="Garbage folder is not initialized")
+    if node["parentId"] != garbage["id"]:
+        raise HTTPException(
+            status_code=400, detail="Only top-level items in garbage can be restored"
+        )
+    original_parent_id = node["originalParentId"]
+    if original_parent_id is None:
+        raise HTTPException(
+            status_code=409, detail="Original location is not available for this item"
+        )
+    original_parent = crud.get_node(original_parent_id)
+    if (
+        original_parent is None
+        or original_parent["ownerId"] != user.id
+        or not original_parent["isDirectory"]
+        or original_parent["storagePath"].split("/")[1:2] != ["mycloud"]
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Original folder is unavailable; restore its parent first",
+        )
+
+    source_path = storage.storage_path(node["storagePath"])
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Stored file or folder not found")
+    destination_path = storage.storage_path(original_parent["storagePath"])
+    target_path = destination_path / node["name"]
+    if (
+        crud.get_child(user.id, original_parent["id"], node["name"]) is not None
+        or target_path.exists()
+        or target_path.is_symlink()
+    ):
+        raise HTTPException(status_code=409, detail="A file or folder already exists")
+
+    subtree = crud.get_subtree(node["id"])
+    storage_paths = {}
+    for child in subtree:
+        old_path = storage.storage_path(child["storagePath"])
+        relative_path = old_path.relative_to(source_path)
+        new_path = target_path / relative_path
+        storage_paths[child["id"]] = new_path.relative_to(
+            crud.STORAGE_ROOT.resolve()
+        ).as_posix()
+
+    os.replace(source_path, target_path)
+    try:
+        crud.restore_file_node(node["id"], original_parent["id"], storage_paths)
+    except sqlite3.IntegrityError as error:
+        os.replace(target_path, source_path)
+        raise HTTPException(
+            status_code=409, detail="A file or folder already exists"
+        ) from error
+    except sqlite3.Error:
+        os.replace(target_path, source_path)
+        raise
+
+    restored_path = target_path.relative_to(
+        storage.user_storage_root(user.username)
+    ).as_posix()
+    return {
+        "status": True,
+        "information": "Item restored",
+        "item": public_node(crud.get_node(node["id"]), user.id),
+        "path": restored_path,
+    }
+
+
+@app.delete(
+    "/files/permanent",
+    response_model=FileMutationResponse,
+    description=(
+        "Permanently delete an owned file or folder from garbage, including all "
+        "of its contents. This operation cannot be undone."
+    ),
+)
+def permanently_delete_from_garbage(
+    item_id: str,
+    user: User = Depends(authenticated_user),
+):
+    node = crud.get_node(item_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="File or folder not found")
+    if node["ownerId"] != user.id:
+        raise HTTPException(
+            status_code=403, detail="Only the owner can permanently delete an item"
+        )
+
+    garbage = crud.get_root_node(user.id, "garbage")
+    if garbage is None:
+        raise HTTPException(status_code=500, detail="Garbage folder is not initialized")
+    garbage_nodes = crud.get_subtree(garbage["id"])
+    if node["id"] == garbage["id"] or not any(
+        garbage_node["id"] == node["id"] for garbage_node in garbage_nodes
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Only items inside garbage can be permanently deleted",
+        )
+
+    source_path = storage.storage_path(node["storagePath"])
+    if not source_path.exists():
+        raise HTTPException(status_code=404, detail="Stored file or folder not found")
+    garbage_path = storage.storage_path(garbage["storagePath"])
+    if not source_path.is_relative_to(garbage_path):
+        raise HTTPException(
+            status_code=400,
+            detail="Only items inside garbage can be permanently deleted",
+        )
+
+    temporary_path = source_path.with_name(f".permanent-delete-{uuid4().hex}")
+    os.replace(source_path, temporary_path)
+    try:
+        crud.permanently_delete_subtree(node["id"])
+    except sqlite3.Error:
+        os.replace(temporary_path, source_path)
+        raise
+
+    try:
+        if temporary_path.is_dir() and not temporary_path.is_symlink():
+            shutil.rmtree(temporary_path)
+        else:
+            temporary_path.unlink()
+    except OSError as error:
+        raise HTTPException(
+            status_code=500,
+            detail="The item was removed from the database but stored data could not be deleted",
+        ) from error
+    return {
+        "status": True,
+        "information": "Item permanently deleted",
+        "name": node["name"],
     }

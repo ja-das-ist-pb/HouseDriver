@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -23,8 +24,10 @@ from src.backend.main import (
     login,
     move_file_or_folder,
     move_file_to_garbage,
+    permanently_delete_from_garbage,
     register,
     rename_file_or_folder,
+    restore_file_from_garbage,
     replace_file_content,
     search_files,
     set_file_permission,
@@ -34,6 +37,7 @@ from src.backend.main import (
 from src.backend.model import (
     CreateFolderRequest,
     Credentials,
+    FileItemRequest,
     MoveRequest,
     PermissionRequest,
     RenameRequest,
@@ -173,6 +177,47 @@ class BackendFileAPITest(unittest.TestCase):
         self.assertNotEqual(stored_user.passwordHash, "test-password")
         for folder in ("mycloud", "sharewithme", "garbage"):
             self.assertTrue((user_root / folder).is_dir())
+
+    def test_database_initialization_adds_restore_metadata_to_existing_schema(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy.db"
+        with patch.object(crud, "DB_PATH", legacy_path):
+            connection = sqlite3.connect(legacy_path)
+            try:
+                connection.executescript(
+                    """
+                    CREATE TABLE users (
+                        id TEXT PRIMARY KEY,
+                        username TEXT NOT NULL UNIQUE,
+                        passwordHash TEXT NOT NULL,
+                        role TEXT NOT NULL DEFAULT 'user'
+                    );
+                    CREATE TABLE file_nodes (
+                        id TEXT PRIMARY KEY,
+                        ownerId TEXT NOT NULL REFERENCES users(id),
+                        parentId TEXT REFERENCES file_nodes(id),
+                        name TEXT NOT NULL,
+                        isDirectory INTEGER NOT NULL DEFAULT 0,
+                        size INTEGER NOT NULL DEFAULT 0,
+                        mimeType TEXT,
+                        storagePath TEXT,
+                        UNIQUE (ownerId, parentId, name)
+                    );
+                    """
+                )
+            finally:
+                connection.close()
+
+            crud.db_init()
+            connection = crud.connect()
+            try:
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(file_nodes)")
+                }
+            finally:
+                connection.close()
+
+        self.assertIn("originalParentId", columns)
 
     def test_startup_initializes_storage_for_existing_accounts(self):
         user = User(
@@ -456,6 +501,131 @@ class BackendFileAPITest(unittest.TestCase):
             (crud.STORAGE_ROOT / "owner" / "garbage" / "old.txt").read_bytes(),
             b"to garbage",
         )
+
+    def test_restore_item_returns_it_to_its_original_folder(self):
+        owner = self.create_user("owner")
+        create_folder(
+            CreateFolderRequest(parent="mycloud", name="Documents"), owner
+        )
+        upload = asyncio.run(
+            upload_file(
+                self.request_with_body(b"restore me"),
+                folder="mycloud/Documents",
+                filename="old.txt",
+                user=owner,
+            )
+        )
+        move_file_to_garbage("mycloud/Documents/old.txt", owner)
+
+        result = restore_file_from_garbage(
+            FileItemRequest(item_id=upload["item"]["id"]), owner
+        )
+
+        self.assertTrue(result["status"])
+        self.assertEqual(result["path"], "mycloud/Documents/old.txt")
+        self.assertEqual(
+            [item["name"] for item in list_files("mycloud/Documents", owner)["items"]],
+            ["old.txt"],
+        )
+        self.assertEqual(list_files("garbage", owner)["items"], [])
+        self.assertEqual(
+            (crud.STORAGE_ROOT / "owner" / "mycloud" / "Documents" / "old.txt").read_bytes(),
+            b"restore me",
+        )
+
+    def test_restore_folder_keeps_nested_storage_paths(self):
+        owner = self.create_user("owner")
+        create_folder(
+            CreateFolderRequest(parent="mycloud", name="Archive"), owner
+        )
+        create_folder(
+            CreateFolderRequest(parent="mycloud/Archive", name="Nested"), owner
+        )
+        asyncio.run(
+            upload_file(
+                self.request_with_body(b"nested file"),
+                folder="mycloud/Archive/Nested",
+                filename="old.txt",
+                user=owner,
+            )
+        )
+        archive = crud.get_child(
+            owner.id, crud.get_root_node(owner.id, "mycloud")["id"], "Archive"
+        )
+        move_file_to_garbage("mycloud/Archive", owner)
+
+        result = restore_file_from_garbage(
+            FileItemRequest(item_id=archive["id"]), owner
+        )
+
+        self.assertEqual(result["path"], "mycloud/Archive")
+        self.assertEqual(
+            [item["name"] for item in list_files("mycloud/Archive/Nested", owner)["items"]],
+            ["old.txt"],
+        )
+        self.assertEqual(
+            (
+                crud.STORAGE_ROOT
+                / "owner"
+                / "mycloud"
+                / "Archive"
+                / "Nested"
+                / "old.txt"
+            ).read_bytes(),
+            b"nested file",
+        )
+
+    def test_restore_conflict_keeps_item_in_garbage(self):
+        owner = self.create_user("owner")
+        first = asyncio.run(
+            upload_file(
+                self.request_with_body(b"original"),
+                folder="mycloud",
+                filename="same.txt",
+                user=owner,
+            )
+        )
+        move_file_to_garbage("mycloud/same.txt", owner)
+        asyncio.run(
+            upload_file(
+                self.request_with_body(b"replacement"),
+                folder="mycloud",
+                filename="same.txt",
+                user=owner,
+            )
+        )
+
+        with self.assertRaises(HTTPException) as error:
+            restore_file_from_garbage(
+                FileItemRequest(item_id=first["item"]["id"]), owner
+            )
+
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual([item["name"] for item in list_files("garbage", owner)["items"]], ["same.txt"])
+
+    def test_permanent_delete_removes_garbage_folder_and_contents(self):
+        owner = self.create_user("owner")
+        create_folder(CreateFolderRequest(parent="mycloud", name="Archive"), owner)
+        upload = asyncio.run(
+            upload_file(
+                self.request_with_body(b"remove permanently"),
+                folder="mycloud/Archive",
+                filename="old.txt",
+                user=owner,
+            )
+        )
+        archive = crud.get_child(
+            owner.id, crud.get_root_node(owner.id, "mycloud")["id"], "Archive"
+        )
+        move_file_to_garbage("mycloud/Archive", owner)
+
+        result = permanently_delete_from_garbage(archive["id"], owner)
+
+        self.assertTrue(result["status"])
+        self.assertIsNone(crud.get_node(archive["id"]))
+        self.assertIsNone(crud.get_node(upload["item"]["id"]))
+        self.assertFalse((crud.STORAGE_ROOT / "owner" / "garbage" / "Archive").exists())
+        self.assertEqual(list_files("garbage", owner)["items"], [])
 
     def test_rename_file_updates_name_and_keeps_file_contents(self):
         owner = self.create_user("owner")
@@ -797,6 +967,8 @@ class BackendFileAPITest(unittest.TestCase):
         self.assertIn(("/files/search", "GET"), endpoints)
         self.assertIn(("/files/permissions", "PUT"), endpoints)
         self.assertIn(("/files", "DELETE"), endpoints)
+        self.assertIn(("/files/restore", "POST"), endpoints)
+        self.assertIn(("/files/permanent", "DELETE"), endpoints)
 
     def test_http_api_requires_token_and_uploads_file(self):
         status, registration = asyncio.run(
@@ -901,6 +1073,43 @@ class BackendFileAPITest(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(search["items"][0]["path"], "mycloud/Archive/renamed.txt")
+
+        status, _ = asyncio.run(
+            self.call_app(
+                "DELETE",
+                "/files?path=mycloud/Archive/renamed.txt",
+                token=token,
+            )
+        )
+        self.assertEqual(status, 200)
+        status, restored = asyncio.run(
+            self.call_app(
+                "POST",
+                "/files/restore",
+                body=json.dumps({"item_id": uploaded["item"]["id"]}).encode("utf-8"),
+                token=token,
+                content_type="application/json",
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(restored["path"], "mycloud/Archive/renamed.txt")
+        status, _ = asyncio.run(
+            self.call_app(
+                "DELETE",
+                "/files?path=mycloud/Archive/renamed.txt",
+                token=token,
+            )
+        )
+        self.assertEqual(status, 200)
+        status, deleted = asyncio.run(
+            self.call_app(
+                "DELETE",
+                f"/files/permanent?item_id={uploaded['item']['id']}",
+                token=token,
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(deleted["status"])
 
 
 if __name__ == "__main__":

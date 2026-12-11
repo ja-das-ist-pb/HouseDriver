@@ -70,6 +70,14 @@ def db_init() -> None:
                 ON file_nodes(ownerId, parentId, name COLLATE NOCASE);
             """
         )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(file_nodes)")
+        }
+        if "originalParentId" not in columns:
+            connection.execute(
+                "ALTER TABLE file_nodes ADD COLUMN originalParentId TEXT"
+            )
         connection.commit()
     finally:
         connection.close()
@@ -619,12 +627,97 @@ def move_subtree_to_garbage(
             node_ids,
         )
         connection.execute(
-            "UPDATE file_nodes SET parentId = ? WHERE id = ?",
+            """
+            UPDATE file_nodes
+            SET originalParentId = parentId, parentId = ?
+            WHERE id = ?
+            """,
             (garbage_parent_id, node_id),
         )
         connection.executemany(
             "UPDATE file_nodes SET storagePath = ? WHERE id = ?",
             [(path, node_id) for node_id, path in storage_paths.items()],
+        )
+        connection.commit()
+    except sqlite3.Error:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def restore_file_node(
+    node_id: str,
+    destination_id: str,
+    storage_paths: dict[str, str],
+) -> None:
+    connection = connect()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        node = connection.execute(
+            "SELECT ownerId, name FROM file_nodes WHERE id = ?", (node_id,)
+        ).fetchone()
+        destination = connection.execute(
+            "SELECT ownerId FROM file_nodes WHERE id = ?", (destination_id,)
+        ).fetchone()
+        if node is None or destination is None:
+            raise sqlite3.IntegrityError("File or folder no longer exists")
+        if node["ownerId"] != destination["ownerId"]:
+            raise sqlite3.IntegrityError(
+                "Cannot restore an item to another owner's folder"
+            )
+        duplicate = connection.execute(
+            """
+            SELECT 1 FROM file_nodes
+            WHERE ownerId = ? AND parentId = ? AND name = ? COLLATE NOCASE
+                AND id != ?
+            """,
+            (node["ownerId"], destination_id, node["name"], node_id),
+        ).fetchone()
+        if duplicate is not None:
+            raise sqlite3.IntegrityError("A file or folder already exists")
+        connection.execute(
+            """
+            UPDATE file_nodes
+            SET parentId = ?, originalParentId = NULL
+            WHERE id = ?
+            """,
+            (destination_id, node_id),
+        )
+        connection.executemany(
+            "UPDATE file_nodes SET storagePath = ? WHERE id = ?",
+            [(path, child_id) for child_id, path in storage_paths.items()],
+        )
+        connection.commit()
+    except sqlite3.Error:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def permanently_delete_subtree(node_id: str) -> None:
+    connection = connect()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute(
+            """
+            WITH RECURSIVE subtree(id, depth) AS (
+                SELECT id, 0 FROM file_nodes WHERE id = ?
+                UNION ALL
+                SELECT child.id, subtree.depth + 1
+                FROM file_nodes AS child
+                JOIN subtree ON child.parentId = subtree.id
+            )
+            SELECT id FROM subtree ORDER BY depth DESC
+            """,
+            (node_id,),
+        ).fetchall()
+        if not rows:
+            raise sqlite3.IntegrityError("File or folder no longer exists")
+        connection.executemany(
+            "DELETE FROM file_nodes WHERE id = ?",
+            [(row["id"],) for row in rows],
         )
         connection.commit()
     except sqlite3.Error:

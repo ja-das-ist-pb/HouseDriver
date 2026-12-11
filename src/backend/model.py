@@ -93,6 +93,13 @@ class MoveRequest(BaseModel):
     )
 
 
+class FileItemRequest(BaseModel):
+    item_id: str = Field(
+        min_length=1,
+        description="ID of the file or folder to restore.",
+    )
+
+
 class UserSummary(BaseModel):
     id: str
     username: str
