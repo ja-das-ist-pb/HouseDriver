@@ -33,6 +33,7 @@ public class HomePanel extends JPanel {
     // 檔案管理（郭惠雯）：My Cloud 與 Garbage 兩頁的內容
     private FileBrowserPanel myCloudPanel;
     private FileBrowserPanel garbagePanel;
+    private FileBrowserPanel sharedPanel;
 
     //目前登入的使用者（頭像資訊面板使用）；單獨預覽主畫面時為 null
     private final UserSession session;
@@ -95,18 +96,19 @@ public class HomePanel extends JPanel {
                 "RECENT"
         );
 
-        myCloudPanel = new FileBrowserPanel("mycloud", false, session);
+        myCloudPanel = new FileBrowserPanel("mycloud", false, session, onSignOut);
         ContentPanel.add(
                 createContent("My Cloud", myCloudPanel),
                 "MY_CLOUD"
         );
 
+        sharedPanel = new FileBrowserPanel("sharewithme", true, session, onSignOut);
         ContentPanel.add(
-                createContent("Shared with me"),
+                createContent("Shared with me", sharedPanel),
                 "SHARED"
         );
 
-        garbagePanel = new FileBrowserPanel("garbage", true, session);
+        garbagePanel = new FileBrowserPanel("garbage", true, session, onSignOut);
         ContentPanel.add(
                 createContent("Garbage Content", garbagePanel),
                 "GARBAGE"
@@ -215,9 +217,10 @@ public class HomePanel extends JPanel {
             myCloudPanel.refresh();
         });
 
-        sharedButton.addActionListener(e ->
-                ContentLayout.show(ContentPanel, "SHARED")
-        );
+        sharedButton.addActionListener(e -> {
+            ContentLayout.show(ContentPanel, "SHARED");
+            sharedPanel.refresh();
+        });
 
         garbageButton.addActionListener(e -> {
             ContentLayout.show(ContentPanel, "GARBAGE");
@@ -326,7 +329,12 @@ public class HomePanel extends JPanel {
                 myCloudPanel.promptNewFolder();
             });
             menu.add(newFolder);
-            // TODO（葉又綾）：Upload file / Upload folder 的選項加在這裡
+            JMenuItem upload = new JMenuItem("Upload file");
+            upload.addActionListener(ev -> {
+                ContentLayout.show(ContentPanel, "MY_CLOUD");
+                myCloudPanel.promptUpload();
+            });
+            menu.add(upload);
             menu.show(newButton, 0, newButton.getHeight());
         });
 
