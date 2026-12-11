@@ -35,6 +35,8 @@ public class FileBrowserPanel extends JPanel {
 
     private final String rootPath;
     private final boolean readOnly;
+    private final TransferController transfer;
+    private final JLabel transferStatus = new JLabel(" ");
     private final FilesApi api; // 沒有登入資訊（單獨預覽畫面）時為 null
 
     private String currentPath;
@@ -56,15 +58,24 @@ public class FileBrowserPanel extends JPanel {
     private final JButton backButton = new JButton("Back to results");
 
     public FileBrowserPanel(String rootPath, boolean readOnly, UserSession session) {
+        this(rootPath, readOnly, session, () -> {});
+    }
+
+    public FileBrowserPanel(String rootPath, boolean readOnly, UserSession session, Runnable onUnauthorized) {
         this.rootPath = rootPath;
         this.readOnly = readOnly;
         this.api = session == null ? null : new FilesApi(session);
         this.currentPath = rootPath;
+        this.transfer = session == null ? null : new TransferController(
+                new TransferApi(APIclient.BASE_URL), this,
+                () -> isShowing() || SwingUtilities.getWindowAncestor(this) != null ? session.getAccessToken() : null,
+                transferStatus::setText, this::reloadView, onUnauthorized);
 
         setOpaque(false);
         setLayout(new BorderLayout(0, 8));
         add(buildTopBar(), BorderLayout.NORTH);
         add(buildTable(), BorderLayout.CENTER);
+        add(transferStatus, BorderLayout.SOUTH);
 
         updateHeader();
         refresh();
@@ -113,6 +124,11 @@ public class FileBrowserPanel extends JPanel {
         }, ok -> load(parent));
     }
 
+    public void promptUpload() {
+        if (transfer == null || readOnly || searchMode || !"mycloud".equals(rootPath)) return;
+        transfer.upload(currentPath, null);
+    }
+
     // ================= 畫面建立 =================
 
     private JComponent buildTopBar() {
@@ -153,8 +169,14 @@ public class FileBrowserPanel extends JPanel {
             public void mouseClicked(MouseEvent e) {
                 if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
                     int row = table.rowAtPoint(e.getPoint());
-                    if (row >= 0 && row < rows.size() && rows.get(row).entry.isFolder()) {
-                        load(rows.get(row).path, searchMode ? lastQuery : searchOrigin);
+                    if (row >= 0 && row < rows.size()) {
+                        Row selected = rows.get(row);
+                        if (selected.entry.isFolder()) {
+                            load(selected.path, searchMode ? lastQuery : searchOrigin);
+                        } else if (transfer != null && !"garbage".equals(rootPath)) {
+                            // NEW: Double-click to open a file.
+                            transfer.openFile(selected.entry.id, selected.entry.name);
+                        }
                     }
                 }
             }
@@ -191,13 +213,30 @@ public class FileBrowserPanel extends JPanel {
     // ================= 右鍵選單 =================
 
     private void showMenuIfPopup(MouseEvent e) {
-        if (!e.isPopupTrigger() || readOnly || api == null) return;
+        if (!e.isPopupTrigger() || api == null) return;
         int index = table.rowAtPoint(e.getPoint());
         JPopupMenu menu = new JPopupMenu();
 
         if (index >= 0 && index < rows.size()) {
             table.setRowSelectionInterval(index, index);
             final Row row = rows.get(index);
+            if (!row.entry.isFolder() && transfer != null) {
+                // NEW: Open from the context menu.
+                if (!"garbage".equals(rootPath)) {
+                    JMenuItem open = new JMenuItem("Open");
+                    open.addActionListener(ev -> transfer.openFile(row.entry.id, row.entry.name));
+                    menu.add(open);
+                }
+                JMenuItem download = new JMenuItem("Download");
+                download.addActionListener(ev -> transfer.download(row.entry.id, row.entry.name));
+                menu.add(download);
+            }
+            if (!readOnly && row.path.startsWith("mycloud/") && "owner".equals(row.entry.permission) && transfer != null) {
+                JMenuItem share = new JMenuItem("Share...");
+                share.addActionListener(ev -> transfer.share(row.path, row.entry.permission));
+                menu.add(share);
+            }
+            if (!readOnly) {
             JMenuItem rename = new JMenuItem("Rename");
             rename.addActionListener(ev -> promptRename(row));
             JMenuItem move = new JMenuItem("Move to...");
@@ -208,13 +247,18 @@ public class FileBrowserPanel extends JPanel {
             menu.add(move);
             menu.addSeparator();
             menu.add(delete);
+            }
         } else {
             table.clearSelection();
-            if (searchMode) return;
+            if (searchMode || readOnly) return;
             JMenuItem newFolder = new JMenuItem("New folder");
             newFolder.addActionListener(ev -> promptNewFolder());
             menu.add(newFolder);
+            JMenuItem upload = new JMenuItem("Upload file");
+            upload.addActionListener(ev -> promptUpload());
+            menu.add(upload);
         }
+        if (menu.getComponentCount() == 0) return;
         menu.show(e.getComponent(), e.getX(), e.getY());
     }
 
