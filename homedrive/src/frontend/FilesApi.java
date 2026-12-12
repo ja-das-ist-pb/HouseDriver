@@ -61,14 +61,21 @@ public class FilesApi {
     /** 後端回傳錯誤狀態碼時丟出，getMessage() 是可以直接顯示給使用者的文字 */
     public static class ApiException extends Exception {
         private final int status;
+        private final String detail;
 
         public ApiException(int status, String detail) {
             super(friendly(status, detail));
             this.status = status;
+            this.detail = detail;
         }
 
         public int getStatus() {
             return status;
+        }
+
+        /** 後端回傳的原始說明（可能是 null），用來區分同一個狀態碼的不同原因 */
+        public String getDetail() {
+            return detail;
         }
 
         private static String friendly(int status, String detail) {
@@ -197,5 +204,19 @@ public class FilesApi {
     public void delete(String path)
             throws IOException, InterruptedException, ApiException {
         send(request("/files?path=" + enc(path)).DELETE().build());
+    }
+
+    /** POST /files/restore：把垃圾桶最上層的項目還原到原本的資料夾（用項目 id） */
+    public void restore(String itemId)
+            throws IOException, InterruptedException, ApiException {
+        JsonObject json = new JsonObject();
+        json.addProperty("item_id", itemId);
+        send(jsonRequest("/files/restore").POST(bodyOf(json)).build());
+    }
+
+    /** DELETE /files/permanent?item_id=：從垃圾桶永久刪除（含資料夾內容，無法復原） */
+    public void deletePermanently(String itemId)
+            throws IOException, InterruptedException, ApiException {
+        send(request("/files/permanent?item_id=" + enc(itemId)).DELETE().build());
     }
 }

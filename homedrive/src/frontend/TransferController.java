@@ -50,6 +50,20 @@ public final class TransferController {
                 token -> api.upload(token, source, folderPath, folderId));
     }
 
+    /** 上傳整個資料夾到 folderPath（例如 mycloud/Photos）。Call on the EDT. */
+    public void uploadFolder(String folderPath) {
+        requireEdt();
+        if (busy) return;
+        JFileChooser chooser = new JFileChooser();
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        chooser.setDialogTitle("Upload a folder");
+        if (chooser.showOpenDialog(parent) != JFileChooser.APPROVE_OPTION) return;
+        Path source = chooser.getSelectedFile().toPath();
+        String name = source.getFileName() == null ? source.toString() : source.getFileName().toString();
+        start("Uploading folder...", "Folder uploaded: " + name, true,
+                token -> api.uploadFolder(token, source, folderPath));
+    }
+
     /** Only pass a selected file (not a folder), with its ID and name from GET /files. */
     public void download(String fileId, String fileName) {
         requireEdt();
@@ -124,6 +138,84 @@ public final class TransferController {
         if (selection == null) return;
         start("Sharing...", "Share successful", false,
                 token -> api.share(token, remotePath, recipient, selection.toString()));
+    }
+
+    /**
+     * 分享設定（新的分享視窗會呼叫）：permission 是 read / edit / none（none = 移除對方的存取）。
+     * remotePath 是 mycloud 底下的完整路徑。Call on the EDT.
+     */
+    public void shareWith(String remotePath, String recipient, String permission) {
+        requireEdt();
+        if (busy) return;
+        if (remotePath == null || !remotePath.startsWith("mycloud/")) {
+            error("Select an item you own in mycloud.");
+            return;
+        }
+        String name = remotePath.substring(remotePath.lastIndexOf('/') + 1);
+        String done = switch (permission) {
+            case "inherit" -> "Stopped sharing \"" + name + "\" with " + recipient;
+            case "none" -> "Blocked " + recipient + " from \"" + name + "\"";
+            case "edit" -> "Shared \"" + name + "\" with " + recipient + " (Can edit)";
+            default -> "Shared \"" + name + "\" with " + recipient + " (Can view)";
+        };
+        start("Updating sharing...", done, false, token -> {
+            try {
+                api.share(token, remotePath, recipient, permission);
+            } catch (TransferApi.ApiException ex) {
+                // 分享專用的說明（共用的錯誤訊息太籠統）；401 交給 start() 處理登出
+                if (ex.statusCode() == 400) {
+                    throw new IOException("You can't share an item with yourself.");
+                }
+                if (ex.statusCode() == 404) {
+                    throw new IOException("No account named \"" + recipient + "\". Check the spelling; usernames are case-sensitive.");
+                }
+                throw ex;
+            }
+        });
+    }
+
+    /**
+     * 上傳新版本：選一個本機檔案覆蓋雲端檔案的內容（雲端檔名不變），覆蓋前再確認一次。
+     * 需要擁有者或 Can edit 權限。Call on the EDT.
+     */
+    public void replaceFile(String fileId, String fileName) {
+        requireEdt();
+        if (busy) return;
+        if (fileId == null || fileId.isBlank()) {
+            error("Please select a valid file.");
+            return;
+        }
+        JFileChooser chooser = new JFileChooser();
+        chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        chooser.setDialogTitle("Choose the new version of \"" + fileName + "\"");
+        if (chooser.showOpenDialog(parent) != JFileChooser.APPROVE_OPTION) return;
+        Path source = chooser.getSelectedFile().toPath();
+        String chosen = source.getFileName() == null ? source.toString() : source.getFileName().toString();
+        // 先檢查檔案，再請使用者確認（避免確認後才說不能用）
+        long size;
+        try {
+            if (!Files.isRegularFile(source) || !Files.isReadable(source)) {
+                error("Cannot read \"" + chosen + "\". Choose a file you can open.");
+                return;
+            }
+            size = Files.size(source);
+        } catch (IOException e) {
+            error("Cannot read \"" + chosen + "\". Choose a file you can open.");
+            return;
+        }
+        if (size > TransferApi.MAX_UPLOAD_BYTES) {
+            error("\"" + chosen + "\" is larger than the 100 MiB upload limit.");
+            return;
+        }
+        String emptyWarning = size == 0 ? "Warning: the selected file is empty (0 bytes). " : "";
+        boolean confirmed = ConfirmDialog.show(parent, "Upload new version",
+                "Replace the contents of \"" + fileName + "\"?",
+                emptyWarning + "The current version will be overwritten with \"" + chosen + "\" and cannot be recovered. "
+                        + "The name stays \"" + fileName + "\". People it is shared with will see the new version.",
+                "Replace");
+        if (!confirmed) return;
+        start("Uploading new version...", "Updated \"" + fileName + "\" with a new version", true,
+                token -> api.replaceContent(token, fileId, source));
     }
 
     @FunctionalInterface

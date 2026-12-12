@@ -118,7 +118,8 @@ public class HomePanel extends JPanel {
 
 
 
-        ContentLayout.show(ContentPanel, "RECENT");
+        // 登入後直接進入 My Cloud（Recent Access 頁面保留，但不再當預設頁）
+        ContentLayout.show(ContentPanel, "MY_CLOUD");
     }
 
 
@@ -249,6 +250,8 @@ public class HomePanel extends JPanel {
                 }
             });
         }
+        // 預設頁是 My Cloud，側邊欄一開始就標示 My Cloud
+        Theme.setNavActive(myCloudButton, true);
 
 
         // 搜尋：切到 My Cloud 並顯示搜尋結果（郭惠雯）
@@ -321,21 +324,22 @@ public class HomePanel extends JPanel {
         Theme.styleAccent(newButton);
         newButton.setToolTipText("Create new");
 
+        // NEW 選單（依「新增選單」設計稿）：New folder / Upload a file / Upload a folder
         newButton.addActionListener(e -> {
-            JPopupMenu menu = new JPopupMenu();
-            JMenuItem newFolder = new JMenuItem("New folder");
-            newFolder.addActionListener(ev -> {
+            ActionMenu menu = new ActionMenu(ActionMenu.NEW_BG);
+            menu.addAction("menu_new_folder", "New folder", () -> {
                 ContentLayout.show(ContentPanel, "MY_CLOUD");
                 myCloudPanel.promptNewFolder();
             });
-            menu.add(newFolder);
-            JMenuItem upload = new JMenuItem("Upload file");
-            upload.addActionListener(ev -> {
+            menu.addAction("menu_upload_file", "Upload a file", () -> {
                 ContentLayout.show(ContentPanel, "MY_CLOUD");
                 myCloudPanel.promptUpload();
             });
-            menu.add(upload);
-            menu.show(newButton, 0, newButton.getHeight());
+            menu.addAction("menu_upload_folder", "Upload a folder", () -> {
+                ContentLayout.show(ContentPanel, "MY_CLOUD");
+                myCloudPanel.promptUploadFolder();
+            });
+            menu.show(newButton, 0, newButton.getHeight() + 4);
         });
 
         panel.add(newButton, BorderLayout.CENTER);
@@ -544,7 +548,33 @@ public class HomePanel extends JPanel {
                 int drawWidth = (int) (imageWidth * scale);
                 int drawHeight = (int) (imageHeight * scale);
 
+                if (body != null) {
+                    // 有檔案清單的頁面：卡片填滿可用高度，一次能看到更多列
+                    drawWidth = (int) (getWidth() * 0.9);
+                    drawHeight = Math.max(drawHeight, getHeight() - 40);
+                }
+
                 return new Rectangle((getWidth() - drawWidth) / 2, 20, drawWidth, drawHeight);
+            }
+
+            // 九宮格縮放：四個圓角維持原圖比例，只拉伸中間，卡片變高也不會變形
+            private void drawCard(Graphics2D g2, Rectangle card) {
+                int iw = contentBackground.getWidth(this);
+                int ih = contentBackground.getHeight(this);
+                int src = 80; // 原圖圓角約 65px，取 80px 當角落
+                int dst = (int) Math.round(src * (double) card.width / iw);
+                int[] sx = {0, src, iw - src, iw};
+                int[] sy = {0, src, ih - src, ih};
+                int[] dx = {card.x, card.x + dst, card.x + card.width - dst, card.x + card.width};
+                int[] dy = {card.y, card.y + dst, card.y + card.height - dst, card.y + card.height};
+                g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                for (int r = 0; r < 3; r++) {
+                    for (int c = 0; c < 3; c++) {
+                        g2.drawImage(contentBackground,
+                                dx[c], dy[r], dx[c + 1], dy[r + 1],
+                                sx[c], sy[r], sx[c + 1], sy[r + 1], this);
+                    }
+                }
             }
 
             @Override
@@ -577,14 +607,18 @@ public class HomePanel extends JPanel {
 
                 Graphics2D g2 = (Graphics2D) g.create();
 
-                g2.drawImage(
-                        contentBackground,
-                        card.x,
-                        card.y,
-                        card.width,
-                        card.height,
-                        this
-                );
+                if (body != null) {
+                    drawCard(g2, card);
+                } else {
+                    g2.drawImage(
+                            contentBackground,
+                            card.x,
+                            card.y,
+                            card.width,
+                            card.height,
+                            this
+                    );
+                }
 
                 g2.setColor(new Color(51, 65, 85));
                 g2.setFont(new Font("SansSerif", Font.BOLD, 25));

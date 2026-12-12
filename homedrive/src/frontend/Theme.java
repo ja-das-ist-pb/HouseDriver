@@ -4,6 +4,7 @@ import javax.swing.*;
 import javax.swing.border.AbstractBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.plaf.basic.BasicButtonUI;
+import javax.swing.text.StyleContext;
 import java.awt.*;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
@@ -58,8 +59,15 @@ public final class Theme {
         return Font.SANS_SERIF;
     }
 
+    /**
+     * 直接 new Font("Segoe UI") 時，中文等字型裡沒有的字會變成方框。
+     * 改從 StyleContext 取得：缺的字會自動改用系統的中文字型（Windows 繁中環境為細明體）顯示。
+     * 再 deriveFont 一次，讓它不是 UIResource，避免外觀設定時被換回預設字型。
+     */
     public static Font font(int style, int size) {
-        return new Font(FONT_FAMILY, style, size);
+        return StyleContext.getDefaultStyleContext()
+                .getFont(FONT_FAMILY, style, size)
+                .deriveFont(style, (float) size);
     }
 
     // ==============================
@@ -207,7 +215,8 @@ public final class Theme {
         @Override
         protected void paintText(Graphics g, AbstractButton b, Rectangle textRect, String text) {
             ButtonModel m = b.getModel();
-            Color color = m.isEnabled() ? fg : (bg == null ? TEXT_MUTED : Color.WHITE);
+            // 停用時：白底 / 無底色按鈕用灰字，深色按鈕用白字（避免白底白字看不見）
+            Color color = m.isEnabled() ? fg : (bg == null || SURFACE.equals(bg) ? TEXT_MUTED : Color.WHITE);
             drawButtonText(g, b, textRect, text, color);
         }
     }

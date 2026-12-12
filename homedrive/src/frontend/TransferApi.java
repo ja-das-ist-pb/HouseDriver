@@ -55,6 +55,104 @@ public final class TransferApi {
     }
 
 
+    // 資料夾上傳（POST /files/upload-folder）：先把資料夾壓成 ZIP 暫存檔再上傳，結束後刪除暫存檔。
+    // 後端限制：ZIP 最大 100 MiB、解壓後最大 500 MiB、最多 1000 個項目。
+    public static final long MAX_FOLDER_UNPACKED_BYTES = 500L * 1024 * 1024;
+    public static final int MAX_FOLDER_ENTRIES = 1000;
+
+    public void uploadFolder(String token, Path folder, String destinationPath)
+            throws IOException, InterruptedException {
+        if (!Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(folder)) {
+            throw new IOException("Cannot read the selected folder.");
+        }
+        if (folder.getFileName() == null) {
+            throw new IOException("Please choose a folder, not a whole drive.");
+        }
+        if (destinationPath == null || destinationPath.isBlank()) {
+            throw new IllegalArgumentException("Destination folder is required.");
+        }
+        Path archive = Files.createTempFile("housedriver-folder-", ".zip");
+        try {
+            zipFolder(folder, archive);
+            if (Files.size(archive) > MAX_UPLOAD_BYTES) {
+                throw new IOException("Folder exceeds the 100 MiB upload limit.");
+            }
+            String endpoint = "/files/upload-folder?name=" + encode(folder.getFileName().toString())
+                    + "&destination=" + encode(destinationPath);
+            HttpRequest request = request(endpoint, token)
+                    .header("Content-Type", "application/zip")
+                    .POST(HttpRequest.BodyPublishers.ofFile(archive)).build();
+            HttpResponse<String> response = client.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() == 413) {
+                throw new IOException("The folder is too large to upload "
+                        + "(limit: 100 MiB compressed, 500 MiB in total, 1000 files and folders).");
+            }
+            requireSuccess(response.statusCode(), response.body());
+        } finally {
+            try { Files.deleteIfExists(archive); }
+            catch (IOException cleanupError) { System.err.println("Could not delete temporary archive: " + cleanupError); }
+        }
+    }
+
+    /**
+     * ZIP 內的路徑以選取的資料夾為根（後端要求）。
+     * 捷徑、符號連結與 Windows 連接點（例如「文件」裡的 My Music）不跟隨也不打包，
+     * 避免把資料夾外的檔案一起上傳，或因為系統禁止讀取的連接點而整個失敗。
+     */
+    private static void zipFolder(Path folder, Path archive) throws IOException {
+        long[] unpacked = {0};
+        int[] entries = {0};
+        try (var zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(archive))) {
+            Files.walkFileTree(folder, new java.nio.file.SimpleFileVisitor<>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(Path dir, java.nio.file.attribute.BasicFileAttributes attrs)
+                        throws IOException {
+                    if (!dir.equals(folder)) {
+                        if (attrs.isSymbolicLink() || attrs.isOther()) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE; // 連接點 / 連結
+                        }
+                        addEntry(dir, true);
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException error) throws IOException {
+                    throw new IOException("Cannot read \"" + folder.relativize(file) + "\" in the selected folder. "
+                            + "Close any program using it, or choose another folder.", error);
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attrs)
+                        throws IOException {
+                    if (!attrs.isRegularFile()) {
+                        return java.nio.file.FileVisitResult.CONTINUE; // 略過捷徑、裝置檔
+                    }
+                    unpacked[0] += attrs.size();
+                    if (unpacked[0] > MAX_FOLDER_UNPACKED_BYTES) {
+                        throw new IOException("Folder contents exceed the 500 MiB limit.");
+                    }
+                    addEntry(file, false);
+                    Files.copy(file, zip);
+                    zip.closeEntry();
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                private void addEntry(Path path, boolean directory) throws IOException {
+                    if (++entries[0] > MAX_FOLDER_ENTRIES) {
+                        throw new IOException("The folder has more than " + MAX_FOLDER_ENTRIES + " files and folders.");
+                    }
+                    String name = folder.relativize(path).toString().replace('\\', '/');
+                    zip.putNextEntry(new java.util.zip.ZipEntry(directory ? name + "/" : name));
+                    if (directory) {
+                        zip.closeEntry();
+                    }
+                }
+            });
+        }
+    }
+
     public void download(String token, String fileId, Path destination, boolean overwrite)
             throws IOException, InterruptedException {
         Path target = destination.toAbsolutePath().normalize();
@@ -93,6 +191,26 @@ public final class TransferApi {
                 catch (IOException cleanupError) { System.err.println("Could not delete temporary download: " + cleanupError); }
             }
         }
+    }
+
+    /** PUT /files/content?file_id=：用本機檔案覆蓋雲端檔案內容（檔名不變）。需要擁有者或 Can edit。 */
+    public void replaceContent(String token, String fileId, Path source)
+            throws IOException, InterruptedException {
+        if (fileId == null || fileId.isBlank()) {
+            throw new IllegalArgumentException("File ID is required.");
+        }
+        if (!Files.isRegularFile(source) || !Files.isReadable(source)) {
+            throw new IOException("Cannot read the selected file.");
+        }
+        if (Files.size(source) > MAX_UPLOAD_BYTES) {
+            throw new IOException("File exceeds the 100 MiB limit.");
+        }
+        HttpRequest request = request("/files/content?file_id=" + encode(fileId), token)
+                .header("Content-Type", "application/octet-stream")
+                .PUT(HttpRequest.BodyPublishers.ofFile(source)).build();
+        HttpResponse<String> response = client.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        requireSuccess(response.statusCode(), response.body());
     }
 
     public void share(String token, String remotePath, String username, String permission)
