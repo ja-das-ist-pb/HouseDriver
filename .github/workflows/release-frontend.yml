@@ -1,0 +1,50 @@
+name: Build and release frontend installer
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          choco install wixtoolset --yes --no-progress
+          $wixDirectory = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*" -Directory |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          if ($null -eq $wixDirectory) {
+            throw "WiX Toolset installation was not found."
+          }
+          "$($wixDirectory.FullName)\bin" >> $env:GITHUB_PATH
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          .\homedrive\package.ps1 -Version $version
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" `
+            "homedrive\dist\HouseDriver-Setup.exe" `
+            --title "HouseDriver $env:GITHUB_REF_NAME" `
+            --generate-notes
