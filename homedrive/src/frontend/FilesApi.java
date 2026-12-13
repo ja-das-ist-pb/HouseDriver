@@ -115,7 +115,7 @@ public class FilesApi {
 
     private HttpRequest.Builder request(String pathAndQuery) {
         return HttpRequest.newBuilder()
-                .uri(URI.create(APIclient.BASE_URL + pathAndQuery))
+                .uri(URI.create(APIclient.getBaseUrl() + pathAndQuery))
                 .timeout(Duration.ofSeconds(10))
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer " + session.getAccessToken());

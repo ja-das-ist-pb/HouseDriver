@@ -104,7 +104,7 @@ public class FileBrowserPanel extends JPanel {
         this.api = session == null ? null : new FilesApi(session);
         this.currentPath = rootPath;
         this.transfer = session == null ? null : new TransferController(
-                new TransferApi(APIclient.BASE_URL), this,
+                new TransferApi(APIclient.getBaseUrl()), this,
                 () -> isShowing() || SwingUtilities.getWindowAncestor(this) != null ? session.getAccessToken() : null,
                 transferStatus::setText, this::reloadView, onUnauthorized);
 

@@ -8,8 +8,6 @@ import java.net.http.HttpResponse;
 import com.google.gson.Gson;
 import java.util.concurrent.ExecutionException;
 public class LoginPanel extends JPanel {
-    private static final String LOGIN_ENDPOINT =
-            "http://127.0.0.1:8000/user/login";
     private final APIclient apiClient = new APIclient();
     private JTextField usernameblock = new JTextField();
     private JPasswordField passblock = new JPasswordField();
@@ -26,13 +24,22 @@ public class LoginPanel extends JPanel {
 
     //登入成功後要執行的動作（由 MainFrame 傳入：保存登入資訊並切換到主畫面）
     private final java.util.function.Consumer<LoginResponse> onLoginSuccess;
+    private final java.util.function.Consumer<Boolean> onRequestStateChange;
 
     public LoginPanel(Runnable onRegisterClick) {
-        this(onRegisterClick, result -> { });
+        this(onRegisterClick, result -> { }, inProgress -> { });
     }
 
     public LoginPanel(Runnable onRegisterClick, java.util.function.Consumer<LoginResponse> onLoginSuccess) {
+        this(onRegisterClick, onLoginSuccess, inProgress -> { });
+    }
+
+    public LoginPanel(
+            Runnable onRegisterClick,
+            java.util.function.Consumer<LoginResponse> onLoginSuccess,
+            java.util.function.Consumer<Boolean> onRequestStateChange) {
         this.onLoginSuccess = onLoginSuccess;
+        this.onRequestStateChange = onRequestStateChange;
         setBackground(Theme.PAGE_BG);
         setLayout(new GridBagLayout());
 
@@ -190,6 +197,7 @@ public class LoginPanel extends JPanel {
         requestBody.addProperty("password", passwordText);
         String jsonBody = requestBody.toString();
         loginButton.setEnabled(false);
+        onRequestStateChange.accept(true);
 
         SwingWorker<HttpResponse<String>, Void> worker =
                 new SwingWorker<>() {
@@ -198,8 +206,8 @@ public class LoginPanel extends JPanel {
                     protected HttpResponse<String> doInBackground() throws Exception {
 
                         //先以 GET /apitest 確認後端正常運作
-                        apiClient.checkBackend(APIclient.APITEST_ENDPOINT);
-                        return apiClient.login(LOGIN_ENDPOINT, jsonBody);
+                        apiClient.checkBackend(APIclient.getApiTestEndpoint());
+                        return apiClient.login(APIclient.endpoint("/user/login"), jsonBody);
                     }
 
                     @Override
@@ -294,6 +302,7 @@ public class LoginPanel extends JPanel {
 
 
                             loginButton.setEnabled(true);
+                            onRequestStateChange.accept(false);
                         }
                     }
                 };

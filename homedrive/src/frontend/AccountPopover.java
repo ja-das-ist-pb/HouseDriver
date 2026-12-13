@@ -165,7 +165,7 @@ public class AccountPopover {
             @Override
             protected Boolean doInBackground() throws Exception {
                 try {
-                    apiClient.checkBackend(APIclient.APITEST_ENDPOINT);
+                    apiClient.checkBackend(APIclient.getApiTestEndpoint());
                     return true;
                 } catch (APIclient.BackendUnavailableException e) {
                     return false;

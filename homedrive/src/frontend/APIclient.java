@@ -6,6 +6,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import  java.time.Duration;
 import java.nio.charset.StandardCharsets;
+import java.util.prefs.Preferences;
 //記得URI網址
 public class APIclient {
     private HttpResponse<String> sendPostRequest(
@@ -55,10 +56,76 @@ public class APIclient {
     // API Test 與登出（依 HouseDriver API 文件）
     // ==============================
 
-    // 後端位址：依 README，後端以 uvicorn 啟動於 127.0.0.1:8000
-    public static final String BASE_URL = "http://127.0.0.1:8000";
-    public static final String APITEST_ENDPOINT = BASE_URL + "/apitest";   // GET，不需登入
-    public static final String LOGOUT_ENDPOINT = BASE_URL + "/user/logout"; // POST，需要 Bearer Token
+    private static final String DEFAULT_SERVER_IPV4 = "127.0.0.1";
+    private static final int DEFAULT_SERVER_PORT = 8000;
+    private static final String SERVER_IPV4_PREFERENCE = "serverIpv4";
+    private static final Preferences PREFERENCES =
+            Preferences.userNodeForPackage(APIclient.class);
+
+    public static String getServerIpv4() {
+        return normalizeServerIpv4(
+                PREFERENCES.get(SERVER_IPV4_PREFERENCE, DEFAULT_SERVER_IPV4));
+    }
+
+    public static String getBaseUrl() {
+        return "http://" + getServerIpv4() + ":" + DEFAULT_SERVER_PORT;
+    }
+
+    public static void setServerIpv4(String address) {
+        PREFERENCES.put(SERVER_IPV4_PREFERENCE, normalizeServerIpv4(address));
+    }
+
+    public static String endpoint(String path) {
+        return getBaseUrl() + path;
+    }
+
+    public static String normalizeServerIpv4(String address) {
+        String value = address == null ? "" : address.trim();
+        String[] octets = value.split("\\.", -1);
+        if (octets.length != 4) {
+            throw new IllegalArgumentException(
+                    "Enter an IPv4 address like 192.168.1.10 using four numbers from 0 to 255.");
+        }
+
+        StringBuilder normalized = new StringBuilder();
+        boolean allZero = true;
+        for (int i = 0; i < octets.length; i++) {
+            String octet = octets[i];
+            if (octet.isEmpty() || octet.length() > 3) {
+                throw new IllegalArgumentException(
+                        "Each part of the IPv4 address must be between 0 and 255.");
+            }
+            for (int j = 0; j < octet.length(); j++) {
+                if (octet.charAt(j) < '0' || octet.charAt(j) > '9') {
+                    throw new IllegalArgumentException(
+                            "Enter an IPv4 address using numbers separated by dots.");
+                }
+            }
+            int number = Integer.parseInt(octet);
+            if (number > 255) {
+                throw new IllegalArgumentException(
+                        "Each part of the IPv4 address must be between 0 and 255.");
+            }
+            allZero &= number == 0;
+            if (i > 0) {
+                normalized.append('.');
+            }
+            normalized.append(number);
+        }
+        if (allZero) {
+            throw new IllegalArgumentException(
+                    "Enter the server's IPv4 address, not 0.0.0.0.");
+        }
+        return normalized.toString();
+    }
+
+    public static String getApiTestEndpoint() {
+        return endpoint("/apitest");
+    }
+
+    public static String getLogoutEndpoint() {
+        return endpoint("/user/logout");
+    }
 
     /**
      * 與後端 Python str.strip() 相同的去除前後空白：

@@ -11,6 +11,7 @@ import java.awt.*;
 
     private final CardLayout rootLayout = new CardLayout();
     private final JPanel rootPanel = new JPanel(rootLayout);
+    private final JButton backendButton = new JButton();
     private LoginPanel loginPanel;
     private HomePanel homePanel;//目前登入中的主畫面；
 
@@ -29,16 +30,21 @@ import java.awt.*;
 
         cardLayout = new CardLayout();
         rightPanel = new JPanel(cardLayout);
+        backendButton.setFont(Theme.font(Font.PLAIN, 12));
+        backendButton.setToolTipText("Change the HouseDriver server address");
+        Theme.styleSecondary(backendButton);
+        backendButton.addActionListener(e -> configureBackend());
+        updateBackendButton();
 
         JPanel authPanel = new JPanel(new GridLayout(1, 2));
         authPanel.add(BrandPanel);
 
         loginPanel = new LoginPanel(() -> {
             cardLayout.show(rightPanel, "SIGNUP");
-        }, this::showHome);
+        }, this::showHome, inProgress -> backendButton.setEnabled(!inProgress && session == null));
         SignupPanel signupPanel = new SignupPanel(() -> {
             cardLayout.show(rightPanel, "LOGIN");
-        });
+        }, inProgress -> backendButton.setEnabled(!inProgress && session == null));
 
         rightPanel.add(loginPanel, "LOGIN");
         rightPanel.add(signupPanel, "SIGNUP");
@@ -47,7 +53,14 @@ import java.awt.*;
         authPanel.add(rightPanel);
 
         rootPanel.add(authPanel, "AUTH");
-        setContentPane(rootPanel);
+        JPanel appPanel = new JPanel(new BorderLayout());
+        JPanel backendBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 4));
+        backendBar.setBackground(Theme.SURFACE);
+        backendBar.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
+        backendBar.add(backendButton);
+        appPanel.add(backendBar, BorderLayout.NORTH);
+        appPanel.add(rootPanel, BorderLayout.CENTER);
+        setContentPane(appPanel);
 
 
         cardLayout.show(rightPanel, "LOGIN");
@@ -63,6 +76,7 @@ import java.awt.*;
 
     private void showHome(LoginResponse loginResult) {
         session = new UserSession(loginResult);
+        backendButton.setEnabled(false);
         removeHome();
         homePanel = new HomePanel(this::signOut, session);
         rootPanel.add(homePanel, "HOME");
@@ -87,7 +101,7 @@ import java.awt.*;
         SwingWorker<java.net.http.HttpResponse<String>, Void> worker = new SwingWorker<>() {
             @Override
             protected java.net.http.HttpResponse<String> doInBackground() throws Exception {
-                return apiClient.logout(APIclient.LOGOUT_ENDPOINT, token);
+                return apiClient.logout(APIclient.getLogoutEndpoint(), token);
             }
 
             @Override
@@ -136,6 +150,7 @@ import java.awt.*;
     private void finishSignOut(String notice) {
         session = null;
         signingOut = false;
+        backendButton.setEnabled(true);
         loginPanel.resetAfterSignOut();
         cardLayout.show(rightPanel, "LOGIN");
         rootLayout.show(rootPanel, "AUTH");
@@ -145,6 +160,34 @@ import java.awt.*;
         if (notice != null) {
             JOptionPane.showMessageDialog(this, notice, "Sign out", JOptionPane.WARNING_MESSAGE);
         }
+    }
+
+    private void configureBackend() {
+        String address = JOptionPane.showInputDialog(
+                this,
+                "Enter the server's IPv4 address (for example, 192.168.1.10).\n"
+                        + "The app automatically uses http and port 8000.",
+                APIclient.getServerIpv4()
+        );
+        if (address == null) {
+            return;
+        }
+
+        try {
+            APIclient.setServerIpv4(address);
+            updateBackendButton();
+        } catch (IllegalArgumentException | SecurityException e) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    e.getMessage(),
+                    "Invalid server address",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    private void updateBackendButton() {
+        backendButton.setText(APIclient.getServerIpv4());
     }
 
     private void removeHome() {

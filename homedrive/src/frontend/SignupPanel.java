@@ -18,18 +18,22 @@ public class SignupPanel extends  JPanel {
     private char passwordEchoChar;
     private char confirmPasswordEchoChar;
     private final Runnable onCreateclick;
+    private final java.util.function.Consumer<Boolean> onRequestStateChange;
     private final APIclient apiClient = new APIclient();
     private final Gson gson = new Gson();
-
-    private static final String SIGNUP_ENDPOINT =
-            "http://127.0.0.1:8000/user/register";
-
 
     private static final int FIELD_WIDTH = 320;
     private static final int FIELD_HEIGHT = Theme.CONTROL_HEIGHT;
 
     public SignupPanel( Runnable onCreateclick) {
+        this(onCreateclick, inProgress -> { });
+    }
+
+    public SignupPanel(
+            Runnable onCreateclick,
+            java.util.function.Consumer<Boolean> onRequestStateChange) {
         this.onCreateclick= onCreateclick;
+        this.onRequestStateChange = onRequestStateChange;
         setBackground(Theme.PAGE_BG);
         setLayout(new GridBagLayout());
 
@@ -253,6 +257,7 @@ public class SignupPanel extends  JPanel {
         requestBody.addProperty("password", passwordText);
         String jsonBody = requestBody.toString();
         createButton.setEnabled(false);
+        onRequestStateChange.accept(true);
 
         SwingWorker<HttpResponse<String>, Void> worker =
                 new SwingWorker<>() {//背景工作
@@ -261,9 +266,9 @@ public class SignupPanel extends  JPanel {
                     protected HttpResponse<String> doInBackground() throws Exception {
 
                         //先以 GET /apitest 確認後端正常運作
-                        apiClient.checkBackend(APIclient.APITEST_ENDPOINT);
+                        apiClient.checkBackend(APIclient.getApiTestEndpoint());
                         // 在背景執行緒發送 API
-                        return apiClient.signup(SIGNUP_ENDPOINT, jsonBody);
+                        return apiClient.signup(APIclient.endpoint("/user/register"), jsonBody);
                     }
 
 
@@ -344,6 +349,7 @@ public class SignupPanel extends  JPanel {
 
 
                             createButton.setEnabled(true);
+                            onRequestStateChange.accept(false);
                         }
                     }
                 };
